@@ -1,4 +1,4 @@
-import { LatLng, Map } from "leaflet";
+import { LatLng, Map, Marker } from "leaflet";
 
 const EVENT_TYPES = [
   "editingstart",
@@ -79,27 +79,36 @@ export function eventTypes(events) {
   return events.map((event) => event.type);
 }
 
-/*
- * The helpers below reach into the editor's internals to find the editor
- * markers. If the internals are refactored, these are the only places
- * that need to follow.
- */
+// Resolve visible handles for a particular editor even when multiple editors
+// share a map. Inspect the listener context to distinguish their markers.
+export function editorMarkers(editor) {
+  const markers = [];
+  editor._map?.eachLayer((layer) => {
+    if (layer instanceof Marker && layer._events?.dragend?.some(({ ctx }) => ctx === editor)) {
+      markers.push(layer);
+    }
+  });
+  return markers;
+}
 
 export function pointMarker(editor, index) {
-  return editor._pointMarkers.find((marker) => marker._editablePointIndex === index);
+  return editorMarkers(editor).find((marker) => marker._editablePointIndex === index);
+}
+
+export function midpointMarkers(editor) {
+  return editorMarkers(editor).filter((marker) => marker._editablePreviousIndex !== undefined);
 }
 
 export function midpointMarker(editor, previousIndex) {
-  return editor._newPointMarkers.find(
-    (marker) => marker._editablePreviousIndex === previousIndex,
-  );
+  return midpointMarkers(editor).find((marker) => marker._editablePreviousIndex === previousIndex);
 }
 
 /**
- * Indices of the points that currently have an editor marker, ascending.
+ * Indices of the points that currently have a visible editor marker, ascending.
  */
 export function markerIndices(editor) {
-  return editor._pointMarkers
+  return editorMarkers(editor)
+    .filter((marker) => marker._editablePointIndex !== undefined)
     .map((marker) => marker._editablePointIndex)
     .sort((a, b) => a - b);
 }

@@ -2,7 +2,7 @@ import "./support/dom.mjs";
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { DivIcon, LatLng, Marker } from "leaflet";
+import { DivIcon, LatLng, Marker, Polyline } from "leaflet";
 
 import {
   EditingDisabledError,
@@ -25,6 +25,7 @@ describe("synchronous editing lifecycle", () => {
   let editor;
   let events;
   let handles;
+  let guides;
 
   beforeEach(() => {
     map = createMap();
@@ -33,8 +34,10 @@ describe("synchronous editing lifecycle", () => {
     }).addTo(map);
     events = recordEvents(editor);
     handles = [];
+    guides = [];
     map.on("layeradd", ({ layer }) => {
       if (layer instanceof Marker) handles.push(layer);
+      if (layer instanceof Polyline && layer.options.dashArray === "5,1") guides.push(layer);
     });
   });
 
@@ -54,8 +57,9 @@ describe("synchronous editing lifecycle", () => {
     for (const handle of handles) {
       const active = current.includes(handle);
       assert.equal(Boolean(handle.getElement()?.isConnected), active);
-      assert.equal(handle.listens("dragend"), active);
-      if (!active) assert.deepEqual(Object.keys(handle._events ?? {}), []);
+      const editorSubscriptions = Object.values(handle._events ?? {}).flat()
+        .filter((listener) => listener?.ctx instanceof PartiallyEditablePolyline);
+      assert.equal(editorSubscriptions.length, active ? 5 : 0);
       for (const type of ["zoom", "viewreset"]) {
         const subscriptions = (map._events[type] ?? [])
           .filter(({ ctx }) => ctx === handle);
@@ -67,17 +71,7 @@ describe("synchronous editing lifecycle", () => {
   function assertEnded(coordinates = makePoints(5)) {
     assertHandles();
     assert.equal(editor.getEditablePointRange(), null);
-    assert.equal(editor._editing, false);
-    assert.equal(editor._busy, false);
-    assert.equal(editor._editableStart, -1);
-    assert.equal(editor._editableEnd, -1);
-    assert.equal(editor._pointMarkers.length, 0);
-    assert.equal(editor._newPointMarkers.length, 0);
-    assert.equal(editor._dragHelpers.length, 0);
-    for (const record of editor._pointRecords) {
-      assert.equal(record.marker, null);
-      assert.equal(record.newPointMarker, null);
-    }
+    assert.ok(guides.every((guide) => !map.hasLayer(guide)));
     assert.deepEqual(editor.getLatLngs(), coordinates.map((point) => new LatLng(point)));
   }
 
@@ -119,22 +113,33 @@ describe("synchronous editing lifecycle", () => {
     });
   }
 
-  it("preserves a new session started after an interrupted start finishes ending", () => {
+  it("blocks start during generation before and after an inner end", () => {
+    let attempted = false;
     const interrupt = ({ layer }) => {
       if (!isHandle(layer, "midpoint")) return;
       map.off("layeradd", interrupt);
-      editor.endEditing();
-      editor.startEditing(at(4), { editablePointRadius: 0 });
+      attempted = true;
+      assert.equal(editor.startEditing(undefined), editor);
+      assert.equal(editor.startEditing(at(4)), editor);
+      assert.deepEqual(editor.getEditablePointRange(), { startIndex: 1, endIndex: 3 });
+
+      assert.equal(editor.endEditing(), editor);
+      assert.equal(editor.getEditablePointRange(), null);
+      assert.equal(map.hasLayer(layer), true);
+      assert.deepEqual(eventTypes(events), []);
+      assert.equal(editor.startEditing(at(4), { editablePointRadius: 0 }), editor);
     };
     map.on("layeradd", interrupt);
 
     editor.startEditing(at(2));
+    assert.equal(attempted, true);
+    assertEnded();
+    assert.deepEqual(eventTypes(events), ["editingend"]);
+    editor.startEditing(at(4), { editablePointRadius: 0 });
     assert.deepEqual(editor.getEditablePointRange(), { startIndex: 4, endIndex: 4 });
     assert.deepEqual(eventTypes(events), ["editingend", "editingstart"]);
     assert.equal(events.at(-1).index, 4);
     assertHandles([handles.at(-1)]);
-    editor.endEditing();
-    assertEnded();
   });
 
   for (const operation of ["endEditing", "disableEditing", "remove", "setLatLngs"]) {
@@ -265,9 +270,8 @@ describe("synchronous editing lifecycle", () => {
       const marker = pointMarker(editor, 2);
       assertHandles(handles.slice(-5));
       marker.fire("dragstart");
-      const helpers = [...editor._dragHelpers];
+      const helpers = guides.filter((guide) => map.hasLayer(guide));
       assert.equal(helpers.length, 2);
-      assert.equal(editor._busy, true);
       assert.ok(handles.slice(-5).some((handle) => !map.hasLayer(handle)));
 
       editor.endEditing();
@@ -318,7 +322,7 @@ describe("synchronous editing lifecycle", () => {
         const oldHandles = [...handles];
         const failure = interruptRemoval((layer) => isHandle(layer, kind));
         assert.throws(() => editor.endEditing(), (error) => error === failure.error);
-        const removedCount = kind === "vertex" ? 1 : 4;
+        const removedCount = oldHandles.findIndex((layer) => isHandle(layer, kind)) + 1;
         assert.equal(failure.removed.length, removedCount);
         assert.equal(oldHandles.filter((layer) => map.hasLayer(layer)).length, 5 - removedCount);
         assert.deepEqual(eventTypes(events), ["editingstart"]);
@@ -412,7 +416,7 @@ describe("synchronous editing lifecycle", () => {
       editor.startEditing(at(2));
       const marker = pointMarker(editor, 2);
       marker.fire("dragstart");
-      const helpers = [...editor._dragHelpers];
+      const helpers = guides.filter((guide) => map.hasLayer(guide));
       assert.equal(helpers.length, 2);
       assert.ok(handles.some((handle) => !map.hasLayer(handle)));
 
@@ -438,7 +442,7 @@ describe("synchronous editing lifecycle", () => {
       const failure = interruptRemoval((layer) => layer instanceof Marker);
       assert.throws(() => marker.fire("dragstart"), (error) => error === failure.error);
       assert.equal(failure.removed.length, 1);
-      const helpers = [...editor._dragHelpers];
+      const helpers = guides.filter((guide) => map.hasLayer(guide));
       assert.equal(helpers.length, 2);
       assertStartBlocked();
       assertOldHandlesInert(handles);
@@ -493,7 +497,11 @@ describe("synchronous editing lifecycle", () => {
       });
     }
 
-    for (const operation of ["move", "insert", "delete"]) {
+    for (const [operation, notification] of [
+      ["move", "pointchange"],
+      ["insert", "pointinsert"],
+      ["delete", "pointdelete"],
+    ]) {
       it(`recovers a failed rebuild after a committed ${operation}`, () => {
         editor.startEditing(at(2));
         const oldHandles = [...handles];
@@ -519,12 +527,12 @@ describe("synchronous editing lifecycle", () => {
         assert.deepEqual(editor.getLatLngs(), expected.map((point) => new LatLng(point)));
         assertStartBlocked();
         assertOldHandlesInert(oldHandles);
-        assert.deepEqual(eventTypes(events), ["editingstart"]);
+        assert.deepEqual(eventTypes(events), ["editingstart", notification]);
         failure.repair();
 
         editor.endEditing();
         assertEnded(expected);
-        assert.deepEqual(eventTypes(events), ["editingstart", "editingend"]);
+        assert.deepEqual(eventTypes(events), ["editingstart", notification, "editingend"]);
       });
     }
 
@@ -547,5 +555,269 @@ describe("synchronous editing lifecycle", () => {
       editor.startEditing(at(2));
       assert.deepEqual(eventTypes(events), ["editingstart", "editingend", "editingstart"]);
     });
+  });
+
+  describe("outer editing operation", () => {
+    for (const [operation, event, range] of [
+      ["move", "pointchange", [1, 3]],
+      ["insert", "pointinsert", [2, 4]],
+      ["delete", "pointdelete", [1, 3]],
+    ]) {
+      it(`publishes a committed ${operation} before the old layers begin to retire`, () => {
+        editor.startEditing(at(2));
+        const oldHandles = [...handles];
+        const deleted = operation === "delete";
+        const inserted = operation === "insert";
+        const marker = inserted ? midpointMarker(editor, 2) : pointMarker(editor, 2);
+        const position = at(15);
+        const host = makePoints(5);
+        if (!deleted) marker.fire("dragstart");
+        editor.on(event, ({ index, latlng }) => {
+          assert.equal(editor.startEditing(undefined), editor);
+          assert.equal(editor.startEditing(at(0)), editor);
+          assert.deepEqual(editor.getEditablePointRange(), {
+            startIndex: range[0], endIndex: range[1],
+          });
+          assert.ok(map.hasLayer(marker));
+          assert.equal(handles.length, oldHandles.length);
+          if (deleted) {
+            host.splice(index, 1);
+          } else {
+            host.splice(index, inserted ? 0 : 1, [latlng.lat, latlng.lng]);
+          }
+          assert.deepEqual(editor.getLatLngs(), host.map((point) => new LatLng(point)));
+          marker.fire("contextmenu").fire("dragend").fire("click");
+        });
+
+        map.once("layerremove", () => {
+          assert.deepEqual(eventTypes(events), ["editingstart", event]);
+          assert.equal(editor.startEditing(undefined), editor);
+          assert.equal(editor.endEditing(), editor);
+          assert.equal(editor.getEditablePointRange(), null);
+          assert.deepEqual(eventTypes(events), ["editingstart", event]);
+        });
+        editor.once("editingend", () => {
+          assertEnded(host);
+          editor.remove();
+        });
+        if (!deleted) marker.setLatLng(position);
+        marker.fire(deleted ? "contextmenu" : "dragend");
+
+        assert.deepEqual(eventTypes(events), ["editingstart", event, "editingend"]);
+        assert.equal(map.hasLayer(editor), false);
+        assert.equal(handles.length, oldHandles.length);
+        assertEnded(host);
+      });
+    }
+
+    it("finishes dispatching a point event before cleanup, even when a listener ends editing", () => {
+      editor.startEditing(at(2));
+      const trace = [];
+      editor.on("pointdelete", () => {
+        assert.equal(editor.endEditing(), editor);
+        assert.equal(editor.getEditablePointRange(), null);
+        assertHandles(handles);
+        trace.push("first listener");
+      });
+      editor.on("pointdelete", () => trace.push("second listener"));
+      editor.on("editingend", () => {
+        assertHandles();
+        trace.push("end");
+      });
+
+      pointMarker(editor, 2).fire("contextmenu");
+      assert.deepEqual(trace, ["first listener", "second listener", "end"]);
+    });
+
+    it("replaces geometry synchronously during regeneration and ends after all removals", () => {
+      editor.startEditing(at(2));
+      const marker = pointMarker(editor, 2);
+      const replacement = [[10, 20]];
+      const trace = [];
+      editor.on("pointchange", ({ index }) => {
+        assert.equal(index, 2);
+        assert.deepEqual(editor.getLatLngs()[index], at(12));
+        trace.push("change");
+      });
+      marker.fire("dragstart");
+      map.once("layerremove", () => {
+        assert.equal(editor.setLatLngs(replacement), editor);
+        assert.deepEqual(editor.getLatLngs(), [new LatLng(replacement[0])]);
+        assert.equal(editor.getEditablePointRange(), null);
+        trace.push("replace");
+      });
+      editor.on("editingend", () => {
+        assertEnded(replacement);
+        trace.push("end");
+      });
+
+      marker.setLatLng(at(12)).fire("dragend");
+      assert.deepEqual(trace, ["change", "replace", "end"]);
+    });
+
+    it("lets later point listeners see the geometry that a prior listener replaced", () => {
+      editor.startEditing(at(2));
+      const replacement = [[10, 20]];
+      let secondListenerRan = false;
+      editor.on("pointdelete", () => editor.setLatLngs(replacement));
+      editor.on("pointdelete", ({ index }) => {
+        assert.equal(index, 2);
+        assert.deepEqual(editor.getLatLngs(), [new LatLng(replacement[0])]);
+        assertHandles(handles);
+        secondListenerRan = true;
+      });
+      editor.on("editingend", () => assert.equal(secondListenerRan, true));
+
+      pointMarker(editor, 2).fire("contextmenu");
+      assertEnded(replacement);
+      assert.deepEqual(eventTypes(events), ["editingstart", "pointdelete", "editingend"]);
+    });
+
+    it("keeps start suppressed through redraw after an ordinary setter ends editing", () => {
+      editor.startEditing(at(2));
+      const redraw = editor.redraw;
+      let called = false;
+      editor.redraw = function () {
+        called = true;
+        assert.deepEqual(eventTypes(events), ["editingstart", "editingend"]);
+        assert.equal(editor.startEditing(undefined), editor);
+        return redraw.call(this);
+      };
+      editor.setLatLngs([[10, 20]]);
+      assert.equal(called, true);
+      editor.startEditing(new LatLng(10, 20));
+      assert.deepEqual(eventTypes(events), ["editingstart", "editingend", "editingstart"]);
+    });
+
+    for (const failure of [false, true]) {
+      it(`recovers guides when the first guide's layeradd ${failure ? "throws" : "ends editing"}`, () => {
+        editor.startEditing(at(2));
+        const marker = pointMarker(editor, 2);
+        const error = new Error("guide layeradd");
+        map.once("layeradd", ({ layer }) => {
+          assert.ok(guides.includes(layer));
+          assert.equal(editor.startEditing(undefined), editor);
+          if (failure) throw error;
+          editor.endEditing();
+          assert.equal(editor.getEditablePointRange(), null);
+          assert.ok(map.hasLayer(layer));
+        });
+        editor.on("editingend", () => assertEnded());
+
+        if (failure) {
+          assert.throws(() => marker.fire("dragstart"), (caught) => caught === error);
+          assert.equal(guides.length, 1);
+          assert.ok(map.hasLayer(guides[0]));
+          assert.equal(editor.startEditing(undefined), editor);
+          assert.deepEqual(eventTypes(events), ["editingstart"]);
+          editor.endEditing();
+        } else {
+          marker.fire("dragstart");
+        }
+        assert.equal(guides.length, 1);
+        assertEnded();
+        assert.deepEqual(eventTypes(events), ["editingstart", "editingend"]);
+      });
+    }
+
+    it("allows a different editor to start while this editor is hiding a handle", () => {
+      const other = new PartiallyEditablePolyline(makePoints(3)).addTo(map);
+      editor.startEditing(at(2));
+      const marker = pointMarker(editor, 2);
+      map.once("layerremove", ({ layer }) => {
+        assert.ok(handles.includes(layer));
+        assert.equal(editor.startEditing(undefined), editor);
+        other.startEditing(at(1), { editablePointRadius: 0 });
+        editor.endEditing();
+      });
+      marker.fire("dragstart");
+      assert.deepEqual(other.getEditablePointRange(), { startIndex: 1, endIndex: 1 });
+      assertHandles([pointMarker(other, 1)]);
+      other.remove();
+      assertEnded();
+    });
+
+    it("leaves a committed change available for recovery when delivery throws", () => {
+      editor.startEditing(at(2));
+      const error = new Error("pointdelete listener failed");
+      let receivedLater = false;
+      let removals = 0;
+      map.on("layerremove", () => { removals += 1; });
+      editor.on("pointdelete", () => {
+        editor.endEditing();
+        throw error;
+      });
+      editor.on("pointdelete", () => { receivedLater = true; });
+
+      assert.throws(() => pointMarker(editor, 2).fire("contextmenu"), (caught) => caught === error);
+      assert.equal(receivedLater, false);
+      assert.equal(removals, 0);
+      assert.equal(editor.getLatLngs().length, 4);
+      assert.equal(editor.getEditablePointRange(), null);
+      assert.equal(editor.startEditing(at(4)), editor);
+      assert.deepEqual(eventTypes(events), ["editingstart", "pointdelete"]);
+
+      editor.endEditing();
+      const remaining = makePoints(5).filter((_, index) => index !== 2);
+      assertEnded(remaining);
+      assert.deepEqual(eventTypes(events), ["editingstart", "pointdelete", "editingend"]);
+    });
+
+    it("waits for explicit recovery if a removal listener requests end then throws", () => {
+      editor.startEditing(at(2));
+      const error = new Error("layerremove listener ended then failed");
+      const retired = [];
+      map.on("layerremove", ({ layer }) => retired.push(layer));
+      map.once("layerremove", () => {
+        assert.equal(editor.endEditing(), editor);
+        assert.equal(editor.getEditablePointRange(), null);
+        throw error;
+      });
+      editor.on("editingend", () => assertHandles());
+
+      assert.throws(() => pointMarker(editor, 2).fire("contextmenu"), (caught) => caught === error);
+      assert.equal(retired.length, 1);
+      assert.equal(editor.startEditing(undefined), editor);
+      assert.deepEqual(eventTypes(events), ["editingstart", "pointdelete"]);
+      editor.endEditing();
+
+      assert.equal(retired.length, 5);
+      assert.equal(new Set(retired).size, 5);
+      assert.deepEqual(eventTypes(events), ["editingstart", "pointdelete", "editingend"]);
+    });
+
+    it("notifies once after complete regeneration cleanup even if editingend throws", () => {
+      editor.startEditing(at(2));
+      const error = new Error("editingend listener failed");
+      editor.once("editingend", () => {
+        assertHandles();
+        throw error;
+      });
+      map.once("layerremove", () => editor.endEditing());
+
+      assert.throws(() => pointMarker(editor, 2).fire("contextmenu"), (caught) => caught === error);
+      editor.endEditing();
+      assert.deepEqual(eventTypes(events), ["editingstart", "pointdelete", "editingend"]);
+      assertHandles();
+    });
+
+    for (const failure of [false, true]) {
+      it(`preserves a host dragend listener after ${failure ? "an interrupted" : "normal"} removal`, () => {
+        editor.startEditing(at(2));
+        const marker = handles[0];
+        const context = { calls: 0 };
+        marker.on("dragend", function () { this.calls += 1; }, context);
+        if (failure) {
+          const error = new Error("interrupted layerremove");
+          map.once("layerremove", () => { throw error; });
+          assert.throws(() => editor.endEditing(), (caught) => caught === error);
+        }
+        editor.endEditing();
+        marker.fire("dragend");
+        assert.equal(context.calls, 1);
+        assertEnded();
+        assert.deepEqual(eventTypes(events), ["editingstart", "editingend"]);
+      });
+    }
   });
 });

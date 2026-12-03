@@ -16,11 +16,13 @@ import {
   createMap,
   disposeMap,
   drag,
+  editorMarkers,
   eventTypes,
   layerCount,
   makePoints,
   markerIndices,
   midpointMarker,
+  midpointMarkers,
   pointMarker,
   recordEvents,
 } from "./support/helpers.mjs";
@@ -507,16 +509,16 @@ describe("PartiallyEditablePolyline", () => {
       const editor = createEditor();
 
       editor.startEditing(at(10));
-      assert.equal(editor._pointMarkers.length, 11);
-      assert.equal(editor._newPointMarkers.length, 10);
+      assert.equal(markerIndices(editor).length, 11);
+      assert.equal(midpointMarkers(editor).length, 10);
 
       editor.startEditing(at(0));
-      assert.equal(editor._pointMarkers.length, 6);
-      assert.equal(editor._newPointMarkers.length, 5);
+      assert.equal(markerIndices(editor).length, 6);
+      assert.equal(midpointMarkers(editor).length, 5);
 
       editor.startEditing(at(29));
-      assert.equal(editor._pointMarkers.length, 6);
-      assert.equal(editor._newPointMarkers.length, 5);
+      assert.equal(markerIndices(editor).length, 6);
+      assert.equal(midpointMarkers(editor).length, 5);
     });
 
     it("does nothing when the polyline is not on a map", () => {
@@ -576,8 +578,8 @@ describe("PartiallyEditablePolyline", () => {
 
       editor.startEditing(at(10), { editablePointRadius: 0 });
 
-      assert.equal(editor._pointMarkers.length, 1);
-      assert.equal(editor._newPointMarkers.length, 0);
+      assert.equal(markerIndices(editor).length, 1);
+      assert.equal(midpointMarkers(editor).length, 0);
     });
 
     it("with Infinity covers every point", () => {
@@ -585,8 +587,8 @@ describe("PartiallyEditablePolyline", () => {
 
       editor.startEditing(at(10), { editablePointRadius: Infinity });
 
-      assert.equal(editor._pointMarkers.length, 30);
-      assert.equal(editor._newPointMarkers.length, 29);
+      assert.equal(markerIndices(editor).length, 30);
+      assert.equal(midpointMarkers(editor).length, 29);
     });
 
     it("throws a RangeError for invalid values", () => {
@@ -818,7 +820,7 @@ describe("PartiallyEditablePolyline", () => {
 
       assert.equal(mapClicks, 0);
       assert.deepEqual(eventTypes(events), ["editingstart", "pointclick"]);
-      assert.equal(editor._editing, true);
+      assert.deepEqual(editor.getEditablePointRange(), { startIndex: 5, endIndex: 15 });
       assert.equal(editor.getLatLngs().length, 30);
     });
 
@@ -1052,7 +1054,7 @@ describe("PartiallyEditablePolyline", () => {
 
       editor.startEditing(at(10));
 
-      const markers = [...editor._pointMarkers, ...editor._newPointMarkers];
+      const markers = editorMarkers(editor);
 
       assert.doesNotThrow(() => map.removeLayer(editor));
 
@@ -1068,7 +1070,7 @@ describe("PartiallyEditablePolyline", () => {
       editor.addTo(map);
       editor.startEditing(at(10));
 
-      assert.equal(editor._pointMarkers.length, 11);
+      assert.equal(markerIndices(editor).length, 11);
     });
 
     it("leaves no layers behind after a full session", () => {
@@ -1098,8 +1100,8 @@ describe("PartiallyEditablePolyline", () => {
 
       editor.startEditing(new LatLng(points[5000][0], points[5000][1]));
 
-      assert.equal(editor._pointMarkers.length, 201);
-      assert.equal(editor._newPointMarkers.length, 200);
+      assert.equal(markerIndices(editor).length, 201);
+      assert.equal(midpointMarkers(editor).length, 200);
     });
   });
 });
