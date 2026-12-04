@@ -256,19 +256,54 @@ If editing has been disabled with `disableEditing()`, `startEditing()` throws `E
 
 If the polyline has not been added to a map, or has no points, the method does nothing and fires no event.
 
-If an editing session is already active, it is ended first (`editingend` is fired) and then the new session starts (`editingstart` is fired).
+With valid arguments, switching the editing center fires `editingend` for the old session before `editingstart` for the new one. If an `editingend` listener removes the polyline, disables editing, or replaces its geometry, the pending switch is abandoned.
+
+Calls to `startEditing()` on the same polyline are ignored while the editor
+creates, hides, rebuilds, or removes handles, prepares or updates drag guides,
+or delivers a point change notification, `editingstart`, or `editingend`.
+This also applies during cleanup, throughout `disableEditing()`, map removal,
+and `setLatLngs()`, and while [recovery](#recovering-from-an-interrupted-edit)
+is pending.
+
+An ignored call returns `this` before checking the arguments or whether editing
+is enabled. To start a session or change its center, call `startEditing()` again
+after the operation and any required recovery have finished. Other polyline
+instances can still start editing.
 
 `EditingDisabledError` is exported from the same module as `PartiallyEditablePolyline`.
 
 ### `endEditing()`
 
-Ends the current editing session.
+Ends editing, releases the editing layers and their subscriptions, and fires
+`editingend` synchronously.
 
-If no editing session is active, this method does nothing and does not fire `editingend`.
+When called from inside the same polyline's synchronous editing operation,
+`endEditing()` immediately invalidates editing and its range. The outer
+operation finishes releasing the resources and fires `editingend` after
+cleanup. Use that event to observe complete removal in this case.
+
+`endEditing()` returns `this`. Calling it with no editing session or pending
+cleanup has no effect.
 
 ```js
 editor.endEditing();
 ```
+
+#### Recovering from an interrupted edit
+
+An exception during point change notification or during creation, updating,
+or removal of editing layers stops the current operation and propagates to
+the caller. Old handles become inactive and `startEditing()` remains a no-op.
+After resolving the cause, call `endEditing()` to retry cleanup. For example,
+a custom icon's `createIcon()` must return a valid DOM element. If it throws
+during initialization, Leaflet may be unable to remove the marker, and the
+retry can fail again. Recovery covers the editor's own layers and subscriptions.
+The map and resources owned by other code may still need attention.
+
+`editingend` is emitted once cleanup completes. An exception thrown by an
+`editingend` listener propagates after cleanup is complete, so retrying
+`endEditing()` does not emit it again. Recovery preserves committed geometry
+and leaves interrupted notifications and Leaflet's private state as they are.
 
 ### `getEditablePointRange()`
 
@@ -283,7 +318,7 @@ const range = editor.getEditablePointRange();
 The indices refer to the complete flat polyline. The method returns `null`
 when editing is not active or there are no editable existing points. A new
 object is returned on every call. The range may change after an insertion or
-deletion as the library rebuilds the local editing window.
+deletion. The updated logical range is available before the handles are rebuilt.
 
 ### `enableEditing()`
 
@@ -297,7 +332,7 @@ editor.enableEditing();
 
 Disables editing.
 
-If an editing session is active, it is ended immediately.
+Disabling requests the end of any active session using the same rules as `endEditing()`.
 
 Subsequent calls to `startEditing()` throw `EditingDisabledError`.
 
@@ -311,11 +346,21 @@ Replaces the whole geometry. This is the only supported way to change the geomet
 
 `PartiallyEditablePolyline` retains the `Polyline#setLatLngs()` method, but this library supports flat geometry only.
 
-When called by the application:
+Normally the method validates and normalizes the coordinates, ends any active
+session, and then replaces the geometry and the library's internal copy.
 
-1. An active editing session is ended.
-2. The coordinates are copied and normalized to latitude and longitude (see [Elevation and `LatLng.alt`](#elevation-and-latlngalt)), and the Polyline geometry is replaced with the copy.
-3. The library's internal editing state is rebuilt from the new geometry.
+When called from inside a synchronous editing operation on the same polyline,
+a valid `setLatLngs()` request invalidates editing and replaces the geometry
+before returning. The outer operation completes cleanup and fires
+`editingend`, whose listeners can see the replacement geometry. If one point
+event listener calls `setLatLngs()`, later listeners of that event can also see
+the replacement geometry through `getLatLngs()`.
+
+Calling `setLatLngs()` on the same editor from a `redraw()` override or a
+custom renderer while the editor is committing a point change is unsupported.
+To replace the geometry in response to an edit, call the setter from a
+`pointchange`, `pointinsert`, or `pointdelete` listener, or after the editing
+operation returns.
 
 The same normalization is applied to the coordinates passed to the constructor.
 
@@ -345,14 +390,31 @@ Payload:
 
 `index` is the global index of the selected point in the complete flat polyline.
 
-The editable markers have already been built when this event is fired, so
-`getEditablePointRange()` returns the new session's range in the handler.
+When dispatch begins, the editable markers are in place and
+`getEditablePointRange()` returns the new range. A listener can still end
+editing or replace the geometry synchronously. If editing ends during marker
+creation, the editor skips `editingstart` for that session.
 
 ### `editingend`
 
-Fired when an active editing session ends.
+Fired after all editing layers and their editor subscriptions have been released.
 
-This happens when the session is ended by `endEditing()`, `disableEditing()` or `setLatLngs()`, when the layer is removed from the map, when `startEditing()` is called during an active session, or when the last remaining point is deleted.
+Calling `endEditing()`, disabling editing, replacing the geometry, switching
+the editing center, deleting the last point, or removing the polyline from
+the map can end a session.
+
+If `editor.remove()` or `map.removeLayer(editor)` initiates the end of editing,
+`editingend` fires after `map.hasLayer(editor)` becomes false and before the
+removal call returns. Leaflet can still be finishing the removal when listeners
+run. Asking the same map to remove the editor again is safe, but wait until the
+removal call returns before re-adding the editor to any map. If removal occurs
+during an edit already in progress, that edit finishes cleanup and delivers
+`editingend`. If an earlier Leaflet removal listener throws, event delivery can
+stop before `editingend` is reached.
+
+To resume editing, call `startEditing()` after the outer operation returns.
+If cleanup is interrupted, `editingend` waits for successful
+[recovery](#recovering-from-an-interrupted-edit).
 
 No additional payload is provided.
 
@@ -403,8 +465,6 @@ The operation corresponds conceptually to:
 latlngs[index] = latlng;
 ```
 
-The event is fired after the library's internal geometry has been updated.
-
 `previousLatLng` and `latlng` are independent `LatLng` snapshots and are not references to the library's internal objects.
 
 ### `pointinsert`
@@ -425,11 +485,6 @@ The operation corresponds conceptually to:
 ```js
 latlngs.splice(index, 0, latlng);
 ```
-
-The event is fired after the insertion has been applied.
-
-The editable range and markers have also been rebuilt, so
-`getEditablePointRange()` returns the post-insertion range in the handler.
 
 The event represents the completed insertion. The midpoint drag does not generate an additional `pointchange` event.
 
@@ -456,12 +511,8 @@ latlngs.splice(index, 1);
 
 `latlng` is a snapshot of the deleted point.
 
-The editable range and markers have already been rebuilt when this event is
-fired, so `getEditablePointRange()` returns the post-deletion range in the
-handler. When the last point is deleted it returns `null`, and `editingend`
-follows the `pointdelete` event.
-
-There is no lower limit on the number of points. When the last remaining point is deleted, `pointdelete` is followed by `editingend`.
+The last point can be deleted. Its `pointdelete` listeners see a `null` range,
+and `editingend` follows once cleanup has completed.
 
 ### `editingerror`
 
@@ -481,15 +532,18 @@ The error is also thrown by `startEditing()`.
 
 ## Event Ordering and Indices
 
-Editing events describe completed operations and are emitted after the corresponding internal geometry/state update.
+`pointchange`, `pointinsert`, and `pointdelete` report committed changes.
+At notification time, `getLatLngs()` and `getEditablePointRange()` return the
+updated geometry and logical range. Old handles and drag guides may still
+be visible, with handle operations suspended while the notification runs.
+The editor then removes the old layers and either builds new handles or
+finishes ending the session. An `endEditing()` request from a point listener
+invalidates the range immediately. Cleanup and `editingend` follow after the
+point event finishes dispatching.
 
-Indices are **global indices in the complete flat polyline**, not indices relative to the currently editable range.
-
-Consumers should process events in emission order.
-
-For example, after a `pointinsert` event, the geometry has already been updated before any subsequent event is interpreted.
-
-This means that subsequent indices refer to the geometry state resulting from the preceding event, just as they would after a JavaScript array operation such as `splice()`.
+Indices are **global indices in the complete flat polyline**. Apply the
+reported operations in emission order to keep application data in sync, just
+as for JavaScript array assignments and splices.
 
 ## Elevation and `LatLng.alt`
 
