@@ -26,7 +26,8 @@
   "files": [
     "src",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "docs/API.md"
   ],
   "sideEffects": [
     "**/*.css"
