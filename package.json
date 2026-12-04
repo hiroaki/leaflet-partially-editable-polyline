@@ -1,6 +1,6 @@
 {
   "name": "leaflet-partially-editable-polyline",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "A Leaflet v2 plugin for editing only a local portion of a large polyline.",
   "keywords": [
     "leaflet",
@@ -26,7 +26,8 @@
   "files": [
     "src",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "docs/API.md"
   ],
   "sideEffects": [
     "**/*.css"
@@ -36,7 +37,7 @@
   },
   "devDependencies": {
     "jsdom": "^30.1.0",
-    "leaflet": "2.0.0-beta.3"
+    "leaflet": "2.0.0-beta.6"
   },
   "scripts": {
     "test": "node --test test/*.test.mjs"
