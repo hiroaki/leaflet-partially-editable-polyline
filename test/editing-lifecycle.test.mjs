@@ -191,7 +191,7 @@ describe("synchronous editing lifecycle", () => {
   it("switches center after validating the request and suppresses competing starts", () => {
     editor.startEditing(at(1));
     const previousHandles = [...handles];
-    assert.throws(() => editor.startEditing(2), TypeError);
+    assert.throws(() => editor.startEditing("2"), TypeError);
     assert.throws(() => editor.startEditing(at(2), { editablePointRadius: -1 }), RangeError);
     assert.deepEqual(editor.getEditablePointRange(), { startIndex: 0, endIndex: 2 });
     assertHandles(previousHandles);

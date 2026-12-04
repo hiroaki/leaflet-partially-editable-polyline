@@ -204,13 +204,13 @@ export class PartiallyEditablePolyline extends Polyline {
   }
 
   /**
-   * Start an editing session around the point nearest to `latlng`.
+   * Start editing at a zero-based vertex index or the vertex nearest to a LatLng.
    *
    * `options.editablePointRadius` overrides the value given to the
    * constructor for this session only. It applies to the whole session,
    * including the ranges recomputed after an insertion or a deletion.
    */
-  startEditing(latlng, options) {
+  startEditing(center, options) {
     // Leaflet fires layerremove and remove after onRemove(), before clearing _map.
     if (
       this._editingStartSuppressed ||
@@ -223,8 +223,13 @@ export class PartiallyEditablePolyline extends Polyline {
 
     this._assertEditingEnabled();
 
-    if (!(latlng instanceof LatLng)) {
-      throw new TypeError("startEditing() requires a Leaflet LatLng.");
+    const byIndex = typeof center === "number";
+    if (byIndex) {
+      if (!Number.isSafeInteger(center) || center < 0 || center >= this.getLatLngs().length) {
+        throw new RangeError("startEditing() requires a valid vertex index.");
+      }
+    } else if (!(center instanceof LatLng)) {
+      throw new TypeError("startEditing() requires a Leaflet LatLng or a vertex index.");
     }
 
     const radius =
@@ -238,7 +243,7 @@ export class PartiallyEditablePolyline extends Polyline {
       return this;
     }
 
-    const index = this._findNearestPointIndex(latlng);
+    const index = byIndex ? center : this._findNearestPointIndex(center);
 
     if (index < 0) {
       return this;

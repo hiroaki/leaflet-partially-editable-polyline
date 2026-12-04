@@ -175,13 +175,13 @@ Creates a polyline in the same way as a normal Leaflet `Polyline`.
 
 #### `editablePointRadius`
 
-The library is designed for large polylines. When editing starts, the nearest point to the supplied `LatLng` is selected, and only a local range of points around that point receives editing markers. `editablePointRadius` is the number of points to include on either side of the selected point; with the default of 100, up to 201 points may get markers.
+The library is designed for large polylines. When editing starts, editing markers are displayed only within a local range around the selected vertex. `editablePointRadius` specifies the number of vertices to include on either side of the selected vertex. With the default value of 100, up to 201 vertices receive editing markers.
 
 The range is recalculated after an insertion or a deletion, around the inserted point or, after a deletion, around the point that took the deleted point's position (the last point if the last one was deleted). Moving a point does not change the range. In all cases, the range only determines which points receive editor markers; the application continues to own the complete geometry.
 
 The value must be a non-negative integer, or `Infinity` to include all points (`0` shows a marker for the selected point only, with no midpoint markers). Any other value makes `startEditing()` throw a `RangeError`, without firing `editingerror`.
 
-This option sets the default for every editing session, and can be overridden for a single session by passing the same option to `startEditing()` (see [`startEditing(latlng, options)`](#starteditinglatlng-options)).
+This option sets the default for every editing session, and can be overridden for a single session by passing the same option to `startEditing()` (see [`startEditing(center, options)`](#starteditingcenter-options)).
 
 Default: `100`
 
@@ -228,21 +228,29 @@ Leaflet icon used for midpoint markers.
 
 The default icons are provided by the library.
 
-### `startEditing(latlng, options)`
+### `startEditing(center, options)`
 
-Starts an editing session around the point nearest to the supplied Leaflet `LatLng`.
+Starts an editing session centered on either the vertex nearest to a supplied Leaflet `LatLng` or the vertex at a specified index.
 
 ```js
 editor.startEditing(latlng);
 ```
 
-The argument must be a Leaflet `LatLng` (an instance of the same Leaflet module's `LatLng` class). Anything else throws a `TypeError`; `editingerror` is not fired in this case.
-
-The method does not accept a point index or a Leaflet event object. If the caller has a Leaflet event, pass its `latlng` property explicitly:
+A `LatLng` must be an instance of the same Leaflet module's `LatLng` class.
+The editor selects the vertex nearest to that coordinate. If the caller has
+a Leaflet event, pass its `latlng` property:
 
 ```js
 editor.startEditing(event.latlng);
 ```
+
+A numeric center specifies a zero-based vertex index directly, without a nearest-vertex search. This allows individual vertices to be selected even when they share the same coordinates.
+
+```js
+editor.startEditing(5, { editablePointRadius: 3 }); // sixth vertex
+```
+
+A numeric index must be a safe integer greater than or equal to `0` and less than the vertex count. Invalid numeric indices throw a `RangeError`. Arguments that are neither Leaflet `LatLng` instances nor numbers, including numeric strings, throw a `TypeError`. These errors leave any active editing session unchanged and do not fire `editingerror`.
 
 The second argument is optional. It is an options object that can override the editable range for this editing session:
 
@@ -254,7 +262,7 @@ editor.startEditing(latlng, { editablePointRadius: 20 });
 
 If editing has been disabled with `disableEditing()`, `startEditing()` throws `EditingDisabledError` and fires the `editingerror` event.
 
-If the polyline has not been added to a map, or has no points, the method does nothing and fires no event.
+If the polyline has not been added to a map, a call with valid arguments returns `this` without starting an editing session. If the polyline contains no vertices, a coordinate-based call does nothing, while any numeric index throws a `RangeError`.
 
 With valid arguments, switching the editing center fires `editingend` for the old session before `editingstart` for the new one. If an `editingend` listener removes the polyline, disables editing, or replaces its geometry, the pending switch is abandoned.
 
@@ -388,7 +396,7 @@ Payload:
 }
 ```
 
-`index` is the global index of the selected point in the complete flat polyline.
+`index` is the zero-based index used as the center of the editable range within the complete flat polyline. When editing is started with a numeric index, this is the index supplied by the caller.
 
 When dispatch begins, the editable markers are in place and
 `getEditablePointRange()` returns the new range. A listener can still end
