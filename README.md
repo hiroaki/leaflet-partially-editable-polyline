@@ -406,9 +406,11 @@ the map can end a session.
 If `editor.remove()` or `map.removeLayer(editor)` initiates the end of editing,
 `editingend` fires after `map.hasLayer(editor)` becomes false and before the
 removal call returns. Leaflet can still be finishing the removal when listeners
-run, but asking the same map to remove the editor again is safe. If removal occurs during an edit already in progress, that edit
-finishes cleanup and delivers `editingend`. If an earlier Leaflet removal
-listener throws, event delivery can stop before `editingend` is reached.
+run. Asking the same map to remove the editor again is safe, but wait until the
+removal call returns before re-adding the editor to any map. If removal occurs
+during an edit already in progress, that edit finishes cleanup and delivers
+`editingend`. If an earlier Leaflet removal listener throws, event delivery can
+stop before `editingend` is reached.
 
 To resume editing, call `startEditing()` after the outer operation returns.
 If cleanup is interrupted, `editingend` waits for successful
