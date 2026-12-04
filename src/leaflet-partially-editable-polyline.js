@@ -153,15 +153,33 @@ export class PartiallyEditablePolyline extends Polyline {
   }
 
   onAdd(map) {
+    // An earlier Leaflet removal listener may have interrupted dispatch.
+    this.off("remove", this._fireEditingEndAfterRemove, this);
     super.onAdd(map);
     this._initializePointRecords();
   }
 
   onRemove(map) {
     this._suppressEditingStart(() => {
-      this.endEditing();
+      const notifyAfterRemove = !this._processingEdit &&
+        (this._phase === "editing" || this._phase === "closing");
+      if (notifyAfterRemove) {
+        this._requestClose();
+        this._runEditingOperation(undefined, false);
+      } else {
+        this.endEditing();
+      }
+
       super.onRemove(map);
+      if (notifyAfterRemove) {
+        // Leaflet deregisters the parent after onRemove, before firing remove.
+        this.once("remove", this._fireEditingEndAfterRemove, this);
+      }
     });
+  }
+
+  _fireEditingEndAfterRemove() {
+    this._suppressEditingStart(() => this.fire("editingend"));
   }
 
   /**
@@ -246,7 +264,7 @@ export class PartiallyEditablePolyline extends Polyline {
     this._updateEditableRange(index);
     this._runEditingOperation(() => this._rebuildEditableMarkers());
     if (this._phase === "editing") {
-      this.fire("editingstart", { index });
+      this._suppressEditingStart(() => this.fire("editingstart", { index }));
     }
 
     return this;
@@ -288,7 +306,7 @@ export class PartiallyEditablePolyline extends Polyline {
     this._editableEnd = -1;
   }
 
-  _runEditingOperation(action) {
+  _runEditingOperation(action, notifyEnd = true) {
     this._processingEdit = true;
     try {
       action?.();
@@ -297,7 +315,7 @@ export class PartiallyEditablePolyline extends Polyline {
       if (this._phase === "closing") {
         this._releaseEditingLayers();
         this._phase = "idle";
-        this.fire("editingend");
+        if (notifyEnd) this.fire("editingend");
       }
     } catch (error) {
       if (this._phase !== "idle") this._requestClose();
@@ -390,12 +408,11 @@ export class PartiallyEditablePolyline extends Polyline {
       options.pane = this._editorOptions.handlePane;
     }
 
+    const map = this._map;
     const marker = new Marker(record.latlng, options);
 
     marker._editablePointIndex = index;
-    marker.on(this._vertexEvents, this);
-
-    this._addEditingLayer(marker);
+    this._addEditingLayer(marker, map, this._vertexEvents);
   }
 
   _createNewPointMarker(previousIndex, nextIndex) {
@@ -415,17 +432,22 @@ export class PartiallyEditablePolyline extends Polyline {
       options.pane = this._editorOptions.handlePane;
     }
 
+    const map = this._map;
     const marker = new Marker(this._midpoint(previous.latlng, next.latlng), options);
 
     marker._editablePreviousIndex = previousIndex;
     marker._editableNextIndex = nextIndex;
-    marker.on(this._midpointEvents, this);
-
-    this._addEditingLayer(marker);
+    this._addEditingLayer(marker, map, this._midpointEvents);
   }
 
-  _addEditingLayer(layer) {
-    const map = this._map;
+  _canRegisterEditingLayer(map) {
+    return this._phase === "editing" && map === this._map && map?.hasLayer(this);
+  }
+
+  _addEditingLayer(layer, map, events) {
+    if (!this._canRegisterEditingLayer(map)) return;
+
+    if (events) layer.on(events, this);
     this._ownedLayers.set(layer, map);
     if (!(layer instanceof Marker)) this._dragGuides.add(layer);
     layer.addTo(map);
@@ -652,11 +674,18 @@ export class PartiallyEditablePolyline extends Polyline {
   _createDragGuides(marker, point1, point2) {
     for (const point of [point1, point2]) {
       if (point && this._phase === "editing") {
-        this._addEditingLayer(new Polyline([marker.getLatLng(), point], {
+        const map = this._map;
+        const guide = new Polyline([marker.getLatLng(), point], {
           dashArray: "5,1",
           weight: 1,
           interactive: false,
-        }));
+        });
+        if (!this._canRegisterEditingLayer(map)) return;
+
+        // A shared renderer can emit layeradd during preparation. Prepare it
+        // before Leaflet registers the guide and check again before adding it.
+        map.getRenderer(guide);
+        this._addEditingLayer(guide, map);
       }
     }
   }

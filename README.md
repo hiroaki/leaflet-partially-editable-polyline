@@ -258,14 +258,17 @@ If the polyline has not been added to a map, or has no points, the method does n
 
 With valid arguments, switching the editing center fires `editingend` for the old session before `editingstart` for the new one. If an `editingend` listener removes the polyline, disables editing, or replaces its geometry, the pending switch is abandoned.
 
-On the same polyline, `startEditing()` returns `this` as a no-op during handle
-creation or rebuilding, drag guide updates, temporary handle removal, point
-change notifications, resource cleanup, and `editingend`. The same rule applies
-throughout `disableEditing()`, removal from the map, `setLatLngs()`, and while
-awaiting [recovery](#recovering-from-an-interrupted-edit). This check precedes
-argument validation and the disabled check. Requests made in these periods
-are discarded. To start editing, call the method explicitly after the outer
-operation and any required recovery have completed.
+Calls to `startEditing()` on the same polyline are ignored while the editor
+creates, hides, rebuilds, or removes handles, prepares or updates drag guides,
+or delivers a point change notification, `editingstart`, or `editingend`.
+This also applies during cleanup, throughout `disableEditing()`, map removal,
+and `setLatLngs()`, and while [recovery](#recovering-from-an-interrupted-edit)
+is pending.
+
+An ignored call returns `this` before checking the arguments or whether editing
+is enabled. To start a session or change its center, call `startEditing()` again
+after the operation and any required recovery have finished. Other polyline
+instances can still start editing.
 
 `EditingDisabledError` is exported from the same module as `PartiallyEditablePolyline`.
 
@@ -291,9 +294,11 @@ editor.endEditing();
 An exception during point change notification or during creation, updating,
 or removal of editing layers stops the current operation and propagates to
 the caller. Old handles become inactive and `startEditing()` remains a no-op.
-After resolving the cause, call `endEditing()` to release the remaining plugin
-resources. The editor can then be reused or removed. If recovery throws again,
-resolve that failure before retrying.
+After resolving the cause, call `endEditing()` to retry cleanup. For example,
+a custom icon's `createIcon()` must return a valid DOM element. If it throws
+during initialization, Leaflet may be unable to remove the marker, and the
+retry can fail again. Recovery covers the editor's own layers and subscriptions.
+The map and resources owned by other code may still need attention.
 
 `editingend` is emitted once cleanup completes. An exception thrown by an
 `editingend` listener propagates after cleanup is complete, so retrying
@@ -351,6 +356,12 @@ before returning. The outer operation completes cleanup and fires
 event listener calls `setLatLngs()`, later listeners of that event can also see
 the replacement geometry through `getLatLngs()`.
 
+Calling `setLatLngs()` on the same editor from a `redraw()` override or a
+custom renderer while the editor is committing a point change is unsupported.
+To replace the geometry in response to an edit, call the setter from a
+`pointchange`, `pointinsert`, or `pointdelete` listener, or after the editing
+operation returns.
+
 The same normalization is applied to the coordinates passed to the constructor.
 
 Each element may be a `LatLng`, a `[lat, lng]` array, or a `{ lat, lng }` object. Nested coordinate arrays are not supported and cause an error to be thrown.
@@ -379,20 +390,29 @@ Payload:
 
 `index` is the global index of the selected point in the complete flat polyline.
 
-The editable markers have already been built when this event is fired, so
-`getEditablePointRange()` returns the new session's range in the handler. If
-editing ends during marker creation, that session's `editingstart` is skipped.
+When dispatch begins, the editable markers are in place and
+`getEditablePointRange()` returns the new range. A listener can still end
+editing or replace the geometry synchronously. If editing ends during marker
+creation, the editor skips `editingstart` for that session.
 
 ### `editingend`
 
 Fired after all editing layers and their editor subscriptions have been released.
 
-This happens when the session is ended by `endEditing()`, `disableEditing()` or `setLatLngs()`, when the layer is removed from the map, when `startEditing()` is called during an active session, or when the last remaining point is deleted.
+Calling `endEditing()`, disabling editing, replacing the geometry, switching
+the editing center, deleting the last point, or removing the polyline from
+the map can end a session.
 
-A synchronous `startEditing()` call on the same polyline from an
-`editingend` listener returns `this` as a no-op. To resume, call the method
-after the outer operation returns. If cleanup is interrupted, this event
-waits for successful [recovery](#recovering-from-an-interrupted-edit).
+If `editor.remove()` or `map.removeLayer(editor)` initiates the end of editing,
+`editingend` fires after `map.hasLayer(editor)` becomes false and before the
+removal call returns. Leaflet can still be finishing the removal when listeners
+run, but asking the same map to remove the editor again is safe. If removal occurs during an edit already in progress, that edit
+finishes cleanup and delivers `editingend`. If an earlier Leaflet removal
+listener throws, event delivery can stop before `editingend` is reached.
+
+To resume editing, call `startEditing()` after the outer operation returns.
+If cleanup is interrupted, `editingend` waits for successful
+[recovery](#recovering-from-an-interrupted-edit).
 
 No additional payload is provided.
 
